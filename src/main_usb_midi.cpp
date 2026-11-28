@@ -3,47 +3,48 @@
 
 USBMIDI midi;
 
-const uint8_t NUM_COLS = 8;
-const uint8_t colPins[NUM_COLS] = {PC13, PA7, PB0, PA0, PA1, PA2, PA3, PA4};
+// Pin matriks & kontrol (sesuaikan dengan PCB Anda bila perlu)
+const uint8_t colPins[] = {PC13, PA7, PB0, PA0, PA1, PA2, PA3, PA4};
+const uint8_t keyRowPins[] = {PB12, PB13, PB14, PB15, PA8, PA9, PA10, PB3};
+const uint8_t btnRowPins[] = {PB4, PB5, PB6, PB7, PB8, PB9, PA15, PC14, PC15};
 
-const uint8_t NUM_KEY_ROWS = 8;
-const uint8_t keyRowPins[NUM_KEY_ROWS] = {PA15, PB3, PB4, PB5, PB6, PB7, PB8, PB9};
-
-const uint8_t NUM_BTN_ROWS = 9;
-const uint8_t btnRowPins[NUM_BTN_ROWS] = {PB12, PB13, PB14, PB15, PA8, PA9, PA10, PA5, PA6};
+const uint8_t NUM_COLS = sizeof(colPins) / sizeof(colPins[0]);
+const uint8_t NUM_KEY_ROWS = sizeof(keyRowPins) / sizeof(keyRowPins[0]);
+const uint8_t NUM_BTN_ROWS = sizeof(btnRowPins) / sizeof(btnRowPins[0]);
 
 const uint8_t PITCH_BEND_PIN = PB1;
 const uint8_t LED_PIN = PB10;
 
-const uint8_t MIDI_CHANNEL = 0;
-const uint8_t BASE_NOTE = 36;
-const uint8_t DEFAULT_VELOCITY = 100;
-const unsigned long DEBOUNCE_MS = 12;
+bool keyState[8][8] = {false};
+bool btnState[8][9] = {false};
+int lastPitchBend = 0;
 
-bool keyState[NUM_COLS][NUM_KEY_ROWS] = {false};
-unsigned long keyDebounce[NUM_COLS][NUM_KEY_ROWS] = {0};
+void forceUsbReenumerate() {
+  // Tarik sementara PA12 (USB D+) ke LOW agar Android mendeteksi ulang perangkat USB
+  pinMode(PA12, OUTPUT);
+  digitalWrite(PA12, LOW);
+  delay(80);
+  pinMode(PA12, INPUT);
+  delay(50);
+}
 
-bool btnState[NUM_COLS][NUM_BTN_ROWS] = {false};
-unsigned long btnDebounce[NUM_COLS][NUM_BTN_ROWS] = {0};
-
-int lastPitchBend = 8192;
-int centerAdc = 2048;
-
-void setActivityLed(bool active) {
-  digitalWrite(LED_PIN, active ? LOW : HIGH);
+void blinkStatus(uint8_t times, uint16_t ms) {
+  for (uint8_t i = 0; i < times; i++) {
+    digitalWrite(LED_PIN, HIGH);
+    delay(ms);
+    digitalWrite(LED_PIN, LOW);
+    delay(ms);
+  }
 }
 
 void setup() {
-  disableDebugPorts();
-
   pinMode(LED_PIN, OUTPUT);
-  setActivityLed(false);
+  digitalWrite(LED_PIN, LOW);
 
   for (uint8_t c = 0; c < NUM_COLS; c++) {
     pinMode(colPins[c], OUTPUT);
     digitalWrite(colPins[c], HIGH);
   }
-
   for (uint8_t r = 0; r < NUM_KEY_ROWS; r++) {
     pinMode(keyRowPins[r], INPUT_PULLUP);
   }
@@ -51,94 +52,64 @@ void setup() {
     pinMode(btnRowPins[r], INPUT_PULLUP);
   }
 
-  delay(50);
-  long sum = 0;
-  for (int i = 0; i < 16; i++) {
-    sum += analogRead(PITCH_BEND_PIN);
-    delay(2);
-  }
-  centerAdc = constrain(sum / 16, 500, 3595);
+  forceUsbReenumerate();
 
   USBComposite.setProductString("Angelet XTS-690 MIDI");
+  USBComposite.setManufacturerString("Angelet-STM32");
   midi.begin();
-  while (!USBComposite);
 
-  for (int i = 0; i < 3; i++) {
-    setActivityLed(true);
-    delay(80);
-    setActivityLed(false);
-    delay(80);
-  }
+  blinkStatus(3, 120);
 }
 
-void scanMatrix() {
-  unsigned long now = millis();
+void loop() {
+  midi.poll();
 
   for (uint8_t c = 0; c < NUM_COLS; c++) {
     digitalWrite(colPins[c], LOW);
     delayMicroseconds(15);
 
+    // Scan 61 tuts (8x8)
     for (uint8_t r = 0; r < NUM_KEY_ROWS; r++) {
-      uint8_t keyIndex = (c * NUM_KEY_ROWS) + r;
-      if (keyIndex >= 61) continue;
-
-      bool pressed = (digitalRead(keyRowPins[r]) == LOW);
-      if (pressed != keyState[c][r] && (now - keyDebounce[c][r]) > DEBOUNCE_MS) {
-        keyDebounce[c][r] = now;
-        keyState[c][r] = pressed;
-        uint8_t note = BASE_NOTE + keyIndex;
-
-        if (pressed) {
-          midi.sendNoteOn(MIDI_CHANNEL, note, DEFAULT_VELOCITY);
-        } else {
-          midi.sendNoteOff(MIDI_CHANNEL, note, 0);
+      uint8_t idx = c * NUM_KEY_ROWS + r;
+      if (idx < 61) {
+        bool pressed = (digitalRead(keyRowPins[r]) == LOW);
+        if (pressed != keyState[c][r]) {
+          keyState[c][r] = pressed;
+          uint8_t note = 36 + idx; // C2 ke C7
+          if (pressed) {
+            midi.sendNoteOn(0, note, 100);
+          } else {
+            midi.sendNoteOff(0, note, 0);
+          }
         }
-        setActivityLed(pressed);
       }
     }
 
-    for (uint8_t r = 0; r < NUM_BTN_ROWS; r++) {
-      bool pressed = (digitalRead(btnRowPins[r]) == LOW);
-      if (pressed != btnState[c][r] && (now - btnDebounce[c][r]) > DEBOUNCE_MS) {
-        btnDebounce[c][r] = now;
-        btnState[c][r] = pressed;
-        uint8_t ccNumber = 20 + (c * NUM_BTN_ROWS) + r;
-
-        if (ccNumber <= 127) {
-          midi.sendControlChange(MIDI_CHANNEL, ccNumber, pressed ? 127 : 0);
+    // Scan tombol kontrol (8x9)
+    for (uint8_t br = 0; br < NUM_BTN_ROWS; br++) {
+      bool pressed = (digitalRead(btnRowPins[br]) == LOW);
+      if (pressed != btnState[c][br]) {
+        btnState[c][br] = pressed;
+        uint8_t ccNum = 20 + (c * NUM_BTN_ROWS + br);
+        if (ccNum <= 119) {
+          midi.sendControlChange(0, ccNum, pressed ? 127 : 0);
         }
-        setActivityLed(pressed);
       }
     }
 
     digitalWrite(colPins[c], HIGH);
   }
-}
 
-void readPitchBend() {
-  int raw = analogRead(PITCH_BEND_PIN);
-  int diff = raw - centerAdc;
-
-  if (abs(diff) < 120) {
-    diff = 0;
+  // Baca Pitch Bend jika terpasang; jika mengambang, jaga tetap di tengah (0)
+  int rawPb = analogRead(PITCH_BEND_PIN);
+  int pbMapped = map(rawPb, 0, 4095, -8192, 8191);
+  if (abs(pbMapped) < 350) {
+    pbMapped = 0;
+  }
+  if (abs(pbMapped - lastPitchBend) > 120) {
+    lastPitchBend = pbMapped;
+    midi.sendPitchBend(0, pbMapped);
   }
 
-  int bendValue = 8192;
-  if (diff > 0) {
-    bendValue = map(diff, 120, 4095 - centerAdc, 8192, 16383);
-  } else if (diff < 0) {
-    bendValue = map(diff, -(centerAdc - 120), -120, 0, 8192);
-  }
-  bendValue = constrain(bendValue, 0, 16383);
-
-  if (abs(bendValue - lastPitchBend) > 64) {
-    midi.sendPitchChange(MIDI_CHANNEL, bendValue);
-    lastPitchBend = bendValue;
-  }
-}
-
-void loop() {
-  midi.poll();
-  scanMatrix();
-  readPitchBend();
+  delay(2);
 }
