@@ -1,5 +1,4 @@
 #include <Arduino.h>
-#include <MIDIUSB.h>
 
 // Pin matriks & kontrol Angelet XTS-690
 const uint8_t colPins[] = {PC13, PA7, PB0, PA0, PA1, PA2, PA3, PA4};
@@ -33,7 +32,6 @@ void controlChange(byte channel, byte control, byte value) {
 }
 
 void pitchBend(byte channel, int bendValue) {
-  // bendValue: -8192 .. 8191 -> ubah ke 0 .. 16383
   uint16_t val = (uint16_t)(bendValue + 8192);
   byte lsb = val & 0x7F;
   byte msb = (val >> 7) & 0x7F;
@@ -121,7 +119,6 @@ void loop() {
     MidiUSB.flush();
   }
 
-  // Kosongkan buffer MIDI masuk dari host agar endpoint tidak penuh
   while (MidiUSB.read().header != 0) {}
 
   delay(2);
