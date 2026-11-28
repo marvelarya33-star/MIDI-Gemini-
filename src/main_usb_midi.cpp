@@ -1,7 +1,5 @@
 #include <Arduino.h>
-#include <USBComposite.h>
-
-USBMIDI midi;
+#include <MIDIUSB.h>
 
 // Pin matriks & kontrol Angelet XTS-690
 const uint8_t colPins[] = {PC13, PA7, PB0, PA0, PA1, PA2, PA3, PA4};
@@ -19,29 +17,35 @@ bool keyState[8][8] = {false};
 bool btnState[8][9] = {false};
 int lastPitchBend = 0;
 
-void forceUsbReenumerate() {
-  // Tarik sementara PA12 (USB D+) ke LOW agar Android mendeteksi ulang perangkat USB
-  pinMode(PA12, OUTPUT);
-  digitalWrite(PA12, LOW);
-  delay(80);
-  pinMode(PA12, INPUT);
-  delay(50);
+void noteOn(byte channel, byte pitch, byte velocity) {
+  midiEventPacket_t event = {0x09, (byte)(0x90 | channel), pitch, velocity};
+  MidiUSB.sendMIDI(event);
 }
 
-void blinkStatus(uint8_t times, uint16_t ms) {
-  for (uint8_t i = 0; i < times; i++) {
-    digitalWrite(LED_PIN, HIGH);
-    delay(ms);
-    digitalWrite(LED_PIN, LOW);
-    delay(ms);
-  }
+void noteOff(byte channel, byte pitch, byte velocity) {
+  midiEventPacket_t event = {0x08, (byte)(0x80 | channel), pitch, velocity};
+  MidiUSB.sendMIDI(event);
+}
+
+void controlChange(byte channel, byte control, byte value) {
+  midiEventPacket_t event = {0x0B, (byte)(0xB0 | channel), control, value};
+  MidiUSB.sendMIDI(event);
+}
+
+void pitchBend(byte channel, int bendValue) {
+  // bendValue: -8192 .. 8191 -> ubah ke 0 .. 16383
+  uint16_t val = (uint16_t)(bendValue + 8192);
+  byte lsb = val & 0x7F;
+  byte msb = (val >> 7) & 0x7F;
+  midiEventPacket_t event = {0x0E, (byte)(0xE0 | channel), lsb, msb};
+  MidiUSB.sendMIDI(event);
 }
 
 void setup() {
-  // Tes hidup: kedipkan LED hijau bawaan papan (PC13) 3 kali saat startup
+  // Kedipkan LED hijau (PC13) 3 kali untuk menandakan USB berhasil diinisialisasi
   pinMode(PC13, OUTPUT);
   for (uint8_t i = 0; i < 6; i++) {
-    digitalWrite(PC13, (i % 2 == 0) ? LOW : HIGH); // LOW = menyala di Blue Pill
+    digitalWrite(PC13, (i % 2 == 0) ? LOW : HIGH);
     delay(120);
   }
 
@@ -58,18 +62,10 @@ void setup() {
   for (uint8_t r = 0; r < NUM_BTN_ROWS; r++) {
     pinMode(btnRowPins[r], INPUT_PULLUP);
   }
-
-  forceUsbReenumerate();
-
-  USBComposite.setProductString("Angelet XTS-690 MIDI");
-  USBComposite.setManufacturerString("Angelet-STM32");
-  midi.begin();
-
-  blinkStatus(3, 120);
 }
 
 void loop() {
-  midi.poll();
+  bool needFlush = false;
 
   for (uint8_t c = 0; c < NUM_COLS; c++) {
     digitalWrite(colPins[c], LOW);
@@ -84,10 +80,11 @@ void loop() {
           keyState[c][r] = pressed;
           uint8_t note = 36 + idx; // C2 ke C7
           if (pressed) {
-            midi.sendNoteOn(0, note, 100);
+            noteOn(0, note, 100);
           } else {
-            midi.sendNoteOff(0, note, 0);
+            noteOff(0, note, 0);
           }
+          needFlush = true;
         }
       }
     }
@@ -99,7 +96,8 @@ void loop() {
         btnState[c][br] = pressed;
         uint8_t ccNum = 20 + (c * NUM_BTN_ROWS + br);
         if (ccNum <= 119) {
-          midi.sendControlChange(0, ccNum, pressed ? 127 : 0);
+          controlChange(0, ccNum, pressed ? 127 : 0);
+          needFlush = true;
         }
       }
     }
@@ -115,8 +113,16 @@ void loop() {
   }
   if (abs(pbMapped - lastPitchBend) > 120) {
     lastPitchBend = pbMapped;
-    midi.sendPitchBend(0, pbMapped);
+    pitchBend(0, pbMapped);
+    needFlush = true;
   }
+
+  if (needFlush) {
+    MidiUSB.flush();
+  }
+
+  // Kosongkan buffer MIDI masuk dari host agar endpoint tidak penuh
+  while (MidiUSB.read().header != 0) {}
 
   delay(2);
 }
