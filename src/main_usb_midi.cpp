@@ -3,7 +3,7 @@
 
 USBMIDI midi;
 
-// Pin matriks & kontrol (sesuaikan dengan PCB Anda bila perlu)
+// Pin matriks & kontrol Angelet XTS-690
 const uint8_t colPins[] = {PC13, PA7, PB0, PA0, PA1, PA2, PA3, PA4};
 const uint8_t keyRowPins[] = {PB12, PB13, PB14, PB15, PA8, PA9, PA10, PB3};
 const uint8_t btnRowPins[] = {PB4, PB5, PB6, PB7, PB8, PB9, PA15, PC14, PC15};
@@ -38,6 +38,13 @@ void blinkStatus(uint8_t times, uint16_t ms) {
 }
 
 void setup() {
+  // Tes hidup: kedipkan LED hijau bawaan papan (PC13) 3 kali saat startup
+  pinMode(PC13, OUTPUT);
+  for (uint8_t i = 0; i < 6; i++) {
+    digitalWrite(PC13, (i % 2 == 0) ? LOW : HIGH); // LOW = menyala di Blue Pill
+    delay(120);
+  }
+
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
 
